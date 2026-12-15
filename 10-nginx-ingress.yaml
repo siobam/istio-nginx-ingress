@@ -1,0 +1,35 @@
+# "Old" path: ingress-nginx, served on localhost:80 / :443.
+# A typical Ingress: TLS, HTTPS redirect, /api prefix rewrite, longer timeout,
+# cookie affinity. use-regex applies to every path of this host, which is why
+# the catch-all path is written as a regex too.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: app
+  namespace: demo
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/affinity: cookie
+    nginx.ingress.kubernetes.io/session-cookie-name: route
+spec:
+  ingressClassName: nginx
+  tls:
+    - hosts: [app.lab.localhost]
+      secretName: lab-tls          # created by setup.ps1 in namespace demo
+  rules:
+    - host: app.lab.localhost
+      http:
+        paths:
+          # /api/foo -> api service receives /foo
+          - path: /api(/|$)(.*)
+            pathType: ImplementationSpecific
+            backend:
+              service: { name: api, port: { number: 8080 } }
+          # everything else -> web, path passed through unchanged
+          - path: /()(.*)
+            pathType: ImplementationSpecific
+            backend:
+              service: { name: web, port: { number: 80 } }

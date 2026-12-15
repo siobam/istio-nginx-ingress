@@ -1,0 +1,102 @@
+# "New" path: Istio via Kubernetes Gateway API, served on localhost:8080 / :8443.
+# Different ports stand in for "a different IP": Docker Desktop publishes every
+# LoadBalancer Service on localhost, so two gateways cannot both own :80/:443.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: istio-ingress
+---
+# The entry point. Istio sees this and creates Deployment + Service
+# "public-gw-istio" (type LoadBalancer) in istio-ingress.
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: public-gw
+  namespace: istio-ingress
+spec:
+  gatewayClassName: istio
+  listeners:
+    - name: http
+      port: 8080
+      protocol: HTTP
+      allowedRoutes:
+        namespaces: { from: Same }      # only the redirect route below
+    - name: https
+      port: 8443
+      protocol: HTTPS
+      hostname: "*.lab.localhost"
+      tls:
+        mode: Terminate
+        certificateRefs:
+          - kind: Secret
+            name: lab-tls               # created by setup.ps1 in namespace istio-ingress
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels:
+              gateway-access: public
+---
+# HTTP -> HTTPS for every host (replaces nginx ssl-redirect annotation).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: http-to-https
+  namespace: istio-ingress
+spec:
+  parentRefs:
+    - name: public-gw
+      sectionName: http
+  hostnames: ["*.lab.localhost"]
+  rules:
+    - filters:
+        - type: RequestRedirect
+          requestRedirect:
+            scheme: https
+            port: 8443
+            statusCode: 301
+---
+# The app's routing (replaces the Ingress rules + rewrite/timeout annotations).
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: app
+  namespace: demo
+spec:
+  parentRefs:
+    - name: public-gw
+      namespace: istio-ingress
+      sectionName: https
+  hostnames: ["app.lab.localhost"]
+  rules:
+    - matches:
+        - path: { type: PathPrefix, value: /api }
+      filters:
+        - type: URLRewrite
+          urlRewrite:
+            path: { type: ReplacePrefixMatch, replacePrefixMatch: / }
+      backendRefs:
+        - name: api
+          port: 8080
+      timeouts:
+        request: 300s
+    - matches:
+        - path: { type: PathPrefix, value: / }
+      backendRefs:
+        - name: web
+          port: 80
+---
+# Cookie affinity for web (replaces nginx affinity: cookie).
+apiVersion: networking.istio.io/v1
+kind: DestinationRule
+metadata:
+  name: web
+  namespace: demo
+spec:
+  host: web.demo.svc.cluster.local
+  trafficPolicy:
+    loadBalancer:
+      consistentHash:
+        httpCookie:
+          name: route
+          ttl: 3600s
